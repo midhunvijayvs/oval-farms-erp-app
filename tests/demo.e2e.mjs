@@ -346,6 +346,28 @@ for (const vp of [{ width: 1280, height: 860 }, { width: 390, height: 844 }]) {
   await page.waitForTimeout(300);
   check(await stockOf("Oyster grow bed") === bed0 + 47 && !!(await page.$("[data-discard]")), `${tag}: discard can be undone`);
 
+  // A pick-up order whose customer gets an address later can take it from the edit form
+  const ids = await page.evaluate(async () => {
+    const { store } = await import("./js/store.js");
+    const c = store.put("customers", { name: "Nisha Test", phone: "9847099999", channel: "offline" });
+    const p = store.all("products").find((x) => x.name === "Oyster Mushroom (Fresh)");
+    const o = store.put("orders", { channel: "offline", source: "Phone call", status: "confirmed", payment: "cod", customerId: c.id, customer: { name: c.name, phone: c.phone },
+      items: [{ productId: p.id, name: p.name, qty: 1, price: 280, unit: "kg", size: 1, packId: null }], subtotal: 280, total: 280, deliveryCharge: 0, address: null });
+    return { c: c.id, o: o.id };
+  });
+  await page.goto(BASE + `#/orders/${ids.o}/edit`);
+  await page.waitForSelector('[data-h="address"]');
+  check((await view()).includes("has no address saved"), `${tag}: order form says the customer has no address (pick-up)`);
+  await page.evaluate(async (id) => { const { store } = await import("./js/store.js"); store.put("customers", { id, addrLine1: "Rose Cottage", addrCity: "Kozhikode", addrPincode: "673525" }); }, ids.c);
+  await page.goto(BASE + `#/orders/${ids.o}`); await page.waitForSelector(".page-head h1");
+  await page.goto(BASE + `#/orders/${ids.o}/edit`);
+  await page.waitForSelector("[data-use-addr]");
+  await page.click("[data-use-addr]");
+  check((await page.$eval('[data-h="address"]', (t) => t.value)).includes("Rose Cottage"), `${tag}: "use saved address" fills the order address`);
+  await page.click("[data-save]");
+  await page.waitForSelector(".page-head h1");
+  check((await view()).includes("Rose Cottage"), `${tag}: order now delivers to the customer's address`);
+
   // Stock shows what's on order
   await page.goto(BASE + "#/stock");
   await page.waitForSelector("tr[data-id]");

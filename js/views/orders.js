@@ -277,7 +277,8 @@ export const orderEditor = {
     };
     if (!o.items || !o.items.length) o.items = [blankLine()];
     const online = o.channel === "online";
-    let addressTouched = !!existing;
+    // True once someone types in the address box here: picking a customer then leaves it alone.
+    let addressTouched = false;
 
     const groupRow = (l, i) => {
       const g = store.get("productGroups", l.groupId);
@@ -328,7 +329,8 @@ export const orderEditor = {
             <div class="field half"><label>Status</label><select data-h="status">${ORDER_STATUSES.map((s) => `<option value="${s.k}" ${s.k === o.status ? "selected" : ""}>${s.label}</option>`).join("")}</select></div>
             <div class="field half"><label>Payment</label><select data-h="payment">${PAYMENTS.map((p) => `<option value="${p.v}" ${p.v === o.payment ? "selected" : ""}>${p.l}</option>`).join("")}</select></div>
             <div class="field half"><label>Contact phone</label><input data-h="phone" value="${esc((o.customer && o.customer.phone) || "")}"></div>
-            <div class="field"><label>Deliver to (leave empty for pick-up)</label><textarea data-h="address" rows="2">${esc(o.addressText ?? addressText(o.address))}</textarea></div>
+            <div class="field"><label>Deliver to (leave empty for pick-up)</label><textarea data-h="address" rows="2">${esc(o.addressText ?? addressText(o.address))}</textarea>
+              ${(() => { const sa = savedAddress(cust); const cur = String(o.addressText ?? addressText(o.address) ?? "").trim(); return sa && addressText(sa) !== cur ? `<button type="button" class="btn btn-ghost use-addr" data-use-addr>${icon("truck")}Use ${esc(cust.name || "the customer")}'s saved address</button><small class="muted block">${esc(addressText(sa))}</small>` : !cust && !cur ? "" : !sa && cust && !cur ? `<small class="muted">${esc(cust.name || "This customer")} has no address saved, so this order is a pick-up.</small>` : ""; })()}</div>
           </div></div>
           <div class="card"><div class="card-head"><h3>Items</h3></div>
             <div class="lines">${o.items.map(lineRow).join("")}</div>
@@ -364,14 +366,19 @@ export const orderEditor = {
       });
     };
 
+    // The customer's saved address (the one on their customer page), or null.
+    const savedAddress = (c) => {
+      const a = c ? (customerAddress(c) || c.address || (Array.isArray(c.addresses) && c.addresses[0]) || "") : "";
+      return a ? (typeof a === "string" ? { line1: a } : a) : null;
+    };
+    const useSavedAddress = (c) => { o.address = savedAddress(c); o.addressText = addressText(o.address); };
+    // Picking a customer brings in their saved address, unless an address was typed by hand.
+    // An address already on the order is never wiped by a customer who has none saved.
     const fillFromCustomer = () => {
       const c = store.get("customers", o.customerId);
       o.customer = c ? { name: c.name || "", phone: c.phone || "", email: c.email || "" } : { name: "", phone: (o.customer && o.customer.phone) || "" };
-      if (!addressTouched) {
-        const a = c ? (customerAddress(c) || c.address || (Array.isArray(c.addresses) && c.addresses[0]) || "") : "";
-        o.address = a ? (typeof a === "string" ? { line1: a } : a) : null;
-        o.addressText = addressText(o.address);
-      }
+      const typed = String(o.addressText ?? addressText(o.address) ?? "").trim();
+      if (savedAddress(c) ? !addressTouched || !typed : !typed || !existing) useSavedAddress(c);
     };
 
     // Replaces the group line at i with its products × the group quantity. A product already on
@@ -399,6 +406,8 @@ export const orderEditor = {
         readHeader();
         if (el.dataset.h === "deliveryCharge") draw();
       }));
+      const ua = root.querySelector("[data-use-addr]");
+      if (ua) ua.addEventListener("click", () => { readHeader(); useSavedAddress(store.get("customers", o.customerId)); addressTouched = false; draw(); });
       const cb = root.querySelector("[data-customer]");
       if (cb && !online) bindCombo(cb, { options: customerOptions, empty: "No customer with that name. Add them with the + button.", onPick: (opt) => {
         readHeader();
