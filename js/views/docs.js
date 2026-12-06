@@ -121,6 +121,12 @@ export function docEditor(kind) {
         [D.partyKey]: params.party || "",
       };
       const prevOrderId = existing ? existing.orderId || "" : "";
+      // Sales due date: invoice date + the customer's credit period (same day when they have none).
+      // It follows the date and customer until someone types their own due date.
+      const creditDays = () => { const c = isSale && store.get("customers", doc.customerId); return c && Number(c.creditDays) > 0 ? Number(c.creditDays) : 0; };
+      const defaultDue = () => (doc.date ? addDays(doc.date, creditDays()) : "");
+      let dueAuto = isSale && (!existing || !existing.dueDate || existing.dueDate === defaultDue());
+      const autoDue = () => { if (isSale && dueAuto) doc.dueDate = defaultDue(); };
       // Every sales invoice is made from an order: the order fills in the customer, items and delivery.
       const orderChoices = () => store.all("orders")
         .filter((o) => o.status !== "cancelled" && (!o.invoiceId || (existing && o.invoiceId === existing.id)))
@@ -145,6 +151,7 @@ export function docEditor(kind) {
         const o = store.get("orders", params.query.order);
         if (o && !o.invoiceId) applyOrder(o);
       }
+      autoDue();
       if (!doc.lines || !doc.lines.length) doc.lines = [{ qty: 1 }];
       const stockNow = calc.stockMap();
 
@@ -193,7 +200,8 @@ export function docEditor(kind) {
                 <div class="field half"><label>${kind === "sales" ? "Invoice no." : "Our ref no."}</label><input data-h="number" value="${esc(doc.number)}"></div>
                 <div class="field half"><label>Date</label><input type="date" data-h="date" value="${esc(doc.date)}"></div>
                 ${kind === "purchases" ? `<div class="field half"><label>Supplier bill no.</label><input data-h="supplierRef" value="${esc(doc.supplierRef || "")}"></div>` : ""}
-                <div class="field half"><label>Due date</label><input type="date" data-h="dueDate" value="${esc(doc.dueDate || "")}"></div>
+                <div class="field half"><label>Due date</label><input type="date" data-h="dueDate" value="${esc(doc.dueDate || "")}">
+                  ${isSale ? `<small class="muted" data-due-hint>${creditDays() ? `${creditDays()} days' credit for this customer` : doc.customerId ? "No credit period set for this customer: due on the invoice date" : "Due on the invoice date"}${dueAuto ? "" : " · changed by hand"}</small>` : ""}</div>
                 <div class="field half"><label>Status</label><select data-h="status">${D.statuses.map((s) => `<option ${s === doc.status ? "selected" : ""}>${s}</option>`).join("")}</select></div>
                 ${kind === "sales" ? `<label class="check field half"><input type="checkbox" data-h="interState" ${doc.interState ? "checked" : ""}> <span>Inter-state supply (IGST)</span></label>` : ""}
               </div>
@@ -234,12 +242,19 @@ export function docEditor(kind) {
 
       const bind = () => {
         if (kind === "purchases") bindImages(root, BILL_PHOTO, "");
-        root.querySelectorAll("[data-h]").forEach((el) => el.addEventListener("change", () => { readHeader(); if (el.dataset.h === "shipping" || el.dataset.h === D.partyKey) draw(); }));
+        root.querySelectorAll("[data-h]").forEach((el) => el.addEventListener("change", () => {
+          readHeader();
+          const k = el.dataset.h;
+          if (isSale && k === "dueDate") { dueAuto = !doc.dueDate || doc.dueDate === defaultDue(); autoDue(); return draw(); }
+          if (isSale && (k === "date" || k === D.partyKey)) { autoDue(); return draw(); }
+          if (k === "shipping" || k === D.partyKey) draw();
+        }));
         const os = root.querySelector("[data-order]");
         if (os) os.addEventListener("change", () => {
           readHeader();
           const o = store.get("orders", os.value);
           if (o) applyOrder(o); else doc.orderId = "";
+          autoDue();
           draw();
         });
         root.querySelectorAll(".line").forEach((row) => {
@@ -293,10 +308,7 @@ export function docEditor(kind) {
           if (kind === "purchases" && !doc[D.partyKey]) return toast("Choose a supplier", "error");
           if (isSale && !doc.orderId && !(existing && !existing.orderId)) return toast("Choose the order this invoice is for", "error");
           if (doc.lines.some((l) => !(Number(l.qty) > 0))) { draw(); return toast("Each line needs a quantity", "error"); }
-          if (kind === "sales" && !doc.dueDate) {
-            const c = store.get("customers", doc.customerId);
-            if (c && Number(c.creditDays)) doc.dueDate = addDays(doc.date, Number(c.creditDays));
-          }
+          if (isSale && !doc.dueDate) doc.dueDate = defaultDue();
           for (const l of doc.lines) for (const k of ["qty", "rate", "discount"]) if (l[k] !== "" && l[k] != null) l[k] = Number(l[k]);
           const saved = store.put(D.col, doc);
           toast(D.singular + " saved");

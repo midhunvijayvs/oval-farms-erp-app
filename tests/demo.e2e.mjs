@@ -104,6 +104,16 @@ for (const vp of [{ width: 1280, height: 860 }, { width: 390, height: 844 }]) {
   await page.waitForSelector("[data-order]");
   check((await page.$eval("[data-order]", (s) => s.options[s.selectedIndex].textContent)).startsWith("OF-"), `${tag}: invoice has the order selected`);
   check((await page.$eval(".line [data-f=qty]", (i) => i.value)) === "4", `${tag}: quantity carried to invoice`);
+  const dueOf = () => page.$eval('[data-h="dueDate"]', (i) => i.value);
+  const plusDays = (d, n) => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+  const invDate = await page.$eval('[data-h="date"]', (i) => i.value);
+  check((await dueOf()) === plusDays(invDate, 7) && (await page.textContent("[data-due-hint]")).includes("7 days"), `${tag}: due date filled from the customer's 7 days' credit`);
+  await page.fill('[data-h="date"]', plusDays(invDate, -2)); await page.press('[data-h="date"]', "Tab");
+  check((await dueOf()) === plusDays(invDate, 5), `${tag}: due date follows the invoice date`);
+  await page.fill('[data-h="dueDate"]', plusDays(invDate, 20)); await page.press('[data-h="dueDate"]', "Tab");
+  await page.fill('[data-h="date"]', invDate); await page.press('[data-h="date"]', "Tab");
+  check((await dueOf()) === plusDays(invDate, 20), `${tag}: a due date typed by hand is kept`);
+  await page.fill('[data-h="dueDate"]', plusDays(invDate, 7)); await page.press('[data-h="dueDate"]', "Tab");
   await page.click("[data-save]");
   await page.waitForSelector(".paper");
   check((await page.textContent(".paper")).includes("240.00"), `${tag}: invoice total matches the order (GST-inclusive price)`);
