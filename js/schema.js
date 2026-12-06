@@ -97,7 +97,7 @@ export const schemas = {
       { k: "_createLogin", label: "Create an ovalfarm.in login for them (needs an email)", type: "checkbox", default: true, virtual: true, showIf: (r) => !r.id },
       { k: "_sendEmail", label: "Email them a link to set their password", type: "checkbox", default: true, virtual: true, showIf: (r) => !r.id && r._createLogin },
       { k: "gstin", label: "GSTIN", type: "text", half: true },
-      { k: "creditDays", label: "Credit period (days)", type: "number", half: true },
+      { k: "creditDays", label: "Credit period (days)", type: "number", half: true, placeholder: "e.g. 15 (sets the invoice due date)" },
       { k: "_addr", label: "Delivery address", type: "heading" },
       { k: "addrLine1", label: "House name / number and street", type: "text" },
       { k: "addrLine2", label: "Area or locality", type: "text", half: true },
