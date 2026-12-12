@@ -12,7 +12,7 @@ import * as calc from "../calc.js";
 import { sellables, findPack, keyOf, splitKey, packsOf } from "../packs.js";
 import { mapOf, mapLink, customerAddress } from "./customers.js";
 import { comboHtml, bindCombo } from "../combo.js";
-import { drawSheet, sheetHeader, sendToWhatsApp, SENT_MESSAGE, C } from "../share.js";
+import { drawSheet, sheetHeader, sendToWhatsApp, SENT_MESSAGE, C, drawPages, pdfFromPages, sharePdf } from "../share.js";
 import { GROUP_PREFIX, groupsAll, expandGroup, groupSummary, groupPrice, productImage } from "./groups.js";
 
 export const ORDER_STATUSES = [
@@ -81,7 +81,7 @@ export const ordersView = {
     const count = (k) => all.filter((o) => matchesTab(o, k)).length;
 
     root.innerHTML = `<div class="orders-page">
-      ${pageHead("Orders", "Website orders and orders taken by phone, WhatsApp or in person", `<button class="btn btn-ghost" data-summary>${icon("chart")}Summary of orders to Deliver</button>` + (can("write") ? `<a class="btn btn-primary new-btn" href="#/orders/new">${icon("plus")}New order</a>` : ""))}
+      ${pageHead("Orders", "Website orders and orders taken by phone, WhatsApp or in person", `<button class="btn btn-ghost" data-summary>${icon("chart")}Summary of orders to Deliver</button><button class="btn btn-ghost" data-packed-pdf title="List of packed orders as a PDF, for a delivery person without the app">${icon("download")}Packed PDF</button>` + (can("write") ? `<a class="btn btn-primary new-btn" href="#/orders/new">${icon("plus")}New order</a>` : ""))}
       <div class="stats order-stats">
         ${stat("New, to confirm", String(fresh.length), { ic: "alert", tone: fresh.length ? "warn" : "" })}
         ${stat("Not invoiced yet", String(toBill.length), { ic: "file" })}
@@ -110,6 +110,7 @@ export const ordersView = {
     root.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { st.tab = b.dataset.tab; rr(); }));
     root.querySelectorAll("tr[data-id]").forEach((tr) => tr.addEventListener("click", () => navigate("#/orders/" + tr.dataset.id)));
     root.querySelector("[data-summary]").addEventListener("click", openOrdersSummary);
+    root.querySelector("[data-packed-pdf]").addEventListener("click", (e) => packedOrdersPdf(e.currentTarget));
   },
 };
 
@@ -142,6 +143,68 @@ export function ordersSummary() {
   const total = (k) => round2(list.reduce((t, r) => t + r[k], 0));
   return { orders: orders.length, rows: list, price: total("price"), cost: total("cost"), profit: total("profit"), delivery: round2(delivery), anyGst: list.some((r) => r.gst), noCost: list.filter((r) => r.noCost).map((r) => r.name) };
 }
+
+// What the delivery person collects: nothing when paid or on credit, else what's still due.
+function toCollect(o) {
+  const inv = o.invoiceId ? store.get("sales", o.invoiceId) : null;
+  if (o.payment === "credit") return { amount: 0, text: "On credit. Don't collect." };
+  if (orderPayment(o) === "Paid" || (!inv && o.payment === "paid")) return { amount: 0, text: "Paid already. Don't collect." };
+  const amount = inv ? Math.max(0, calc.docBalance(inv)) : round2(Number(o.total) || 0);
+  return amount ? { amount, text: `Collect ${money(amount)} (cash or UPI)` } : { amount: 0, text: "Nothing to collect." };
+}
+
+// Packed orders as a PDF for a delivery person who doesn't use the app (a taxi driver, say):
+// customer, tappable phone and map, address, items and the money to collect. No prices or costs.
+export async function packedOrdersPdf(btn) {
+  const orders = store.all("orders").filter((o) => o.status === "packed").sort((a, b) =>
+    String((a.address && a.address.pincode) || "~").localeCompare(String((b.address && b.address.pincode) || "~")) || customerName(a).localeCompare(customerName(b)));
+  if (!orders.length) return toast("No packed orders right now. Mark orders as Packed first.", "error");
+  if (btn) btn.disabled = true;
+  try {
+    const biz = store.settings();
+    const stamp = new Date();
+    const total = round2(orders.reduce((t, o) => t + toCollect(o).amount, 0));
+    const head = async (p, n, of) => {
+      await sheetHeader(p, biz, "Deliveries", [
+        stamp.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) + ", " + stamp.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }),
+        `${orders.length} ${orders.length === 1 ? "order" : "orders"} · collect ${money(total)}`,
+      ]);
+    };
+    const blocks = orders.map((o, i) => async (p) => {
+      const cust = o.customerId ? store.get("customers", o.customerId) : null;
+      const phone = (o.customer && o.customer.phone) || (cust && cust.phone) || "";
+      const d = phoneDigits(phone);
+      const addr = addressText(o.address);
+      const map = mapOf(o.address) || (addr && cust && addressText(customerAddress(cust)) === addr ? mapOf(cust) : "");
+      const pay = toCollect(o);
+      p.space(6);
+      p.text(`${i + 1}. ${customerName(o)}`, { size: 32, weight: 800 });
+      p.text(orderNo(o), { size: 20, color: C.muted });
+      p.space(6);
+      if (phone) p.linkText(`Phone: ${phone}`, d ? `tel:+91${d}` : "", { size: 26 });
+      p.text(addr ? `Address: ${addr}` : "Pick-up: no address on this order", { size: 25, color: addr ? C.ink : C.danger });
+      if (map) p.linkText("Open location in Google Maps", map, { size: 24 });
+      p.space(10);
+      for (const l of o.items || []) p.text(`•  ${l.name || "Item"}  ×  ${num(l.qty)}${l.unit ? " " + l.unit : ""}`, { size: 25, x: PAD_X + 14, width: 1080 - PAD_X * 2 - 14 });
+      if (o.note) { p.space(4); p.text(`Note: ${o.note}`, { size: 23, color: C.ink2 }); }
+      p.space(10);
+      p.text(pay.text, { size: 27, weight: 800, color: pay.amount ? C.danger : C.brandInk });
+      p.space(18);
+      p.rule(C.line, 2);
+      p.space(10);
+    });
+    const pages = await drawPages(head, blocks);
+    const pdf = await pdfFromPages(pages);
+    const res = await sharePdf(pdf, `packed-orders-${toDateStr(stamp)}.pdf`, `Deliveries, ${stamp.toLocaleDateString("en-IN")}`);
+    if (res === "downloaded") toast("PDF saved to Downloads. Send it to the delivery person on WhatsApp.");
+    else if (res === "shared") toast("PDF shared");
+  } catch (e) {
+    toast("Couldn't make the PDF: " + (e.message || e), "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+const PAD_X = 56;
 
 export function openOrdersSummary() {
   const s = ordersSummary();

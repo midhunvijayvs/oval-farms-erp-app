@@ -11,7 +11,7 @@ export const C = { ink: "#12141c", ink2: "#3c4250", muted: "#6b7280", brand: "#1
 
 function painter(ctx, dry) {
   const p = {
-    W, PAD, y: PAD, inner: W - PAD * 2,
+    W, PAD, y: PAD, inner: W - PAD * 2, links: [],
     font(size, weight = 400) { ctx.font = `${weight} ${size}px ${FONT}`; },
     wrap(text, width) {
       const out = [];
@@ -39,6 +39,13 @@ function painter(ctx, dry) {
       }
       if (move) p.y += h;
       return h;
+    },
+    // Text that is a tappable link in a PDF (phone number, map). Single line.
+    linkText(str, url, { size = 26, weight = 600, x = PAD } = {}) {
+      p.font(size, weight);
+      const w = Math.min(ctx.measureText(String(str)).width, p.inner);
+      if (!dry && url) p.links.push({ x, y: p.y, w, h: size * 1.35, url });
+      return p.text(str, { size, weight, color: C.brand, x, width: p.inner - (x - PAD) });
     },
     space(n) { p.y += n; },
     rule(color = C.line, wgt = 2) { if (!dry) { ctx.fillStyle = color; ctx.fillRect(PAD, p.y, p.inner, wgt); } p.y += wgt; },
@@ -166,3 +173,77 @@ export const SENT_MESSAGE = {
   pasted: "Picture saved and copied. Paste it in the WhatsApp chat with Ctrl+V",
   downloaded: "Picture saved to Downloads. Attach it in the WhatsApp chat",
 };
+
+// ---------- PDF ----------
+// A4 pages drawn on canvases. head(p, pageNo, pageCount) draws each page's top; blocks are drawn
+// one after another and never split across pages. Returns [{ canvas, links }].
+const PAGE_H = Math.round(W * 297 / 210);
+export async function drawPages(head, blocks) {
+  if (document.fonts && document.fonts.ready) await document.fonts.ready.catch(() => {});
+  const m = document.createElement("canvas").getContext("2d");
+  const hp = painter(m, true); await head(hp, 1, 1);
+  const headH = hp.y, room = PAGE_H - PAD - 40;
+  const heights = [];
+  for (const b of blocks) { const bp = painter(m, true); bp.y = 0; await b(bp); heights.push(bp.y); }
+  const groups = [[]]; let y = headH;
+  heights.forEach((h, i) => {
+    if (groups[groups.length - 1].length && y + h > room) { groups.push([]); y = headH; }
+    groups[groups.length - 1].push(i); y += h;
+  });
+  const pages = [];
+  for (let n = 0; n < groups.length; n++) {
+    const canvas = document.createElement("canvas");
+    canvas.width = W; canvas.height = PAGE_H;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, PAGE_H);
+    const p = painter(ctx, false);
+    await head(p, n + 1, groups.length);
+    for (const i of groups[n]) await blocks[i](p);
+    if (groups.length > 1) { p.y = PAGE_H - PAD - 24; p.text(`Page ${n + 1} of ${groups.length}`, { size: 20, color: C.muted, align: "right" }); }
+    pages.push({ canvas, links: p.links });
+  }
+  return pages;
+}
+
+// A PDF with one full-page JPG per page and its links kept tappable. No library needed.
+export async function pdfFromPages(pages) {
+  const enc = new TextEncoder();
+  const PW = 595.28, PH = PW * PAGE_H / W, s = PW / W, f = (n) => n.toFixed(2);
+  const pdfStr = (t) => "(" + encodeURI(String(t)).replace(/%25/g, "%").replace(/[()\\]/g, (c) => "\\" + c) + ")";
+  const parts = []; let len = 0; const offsets = [];
+  const push = (x) => { const b = typeof x === "string" ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (id, body) => { offsets[id] = len; push(`${id} 0 obj\n`); for (const b of [].concat(body)) push(b); push("\nendobj\n"); };
+  // ids: 1 catalog, 2 pages, then per page: page, image, content, links…
+  let next = 3;
+  const plan = pages.map((pg) => ({ pg, page: next++, img: next++, content: next++, links: pg.links.map(() => next++) }));
+  push("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, `<< /Type /Pages /Kids [${plan.map((x) => x.page + " 0 R").join(" ")}] /Count ${plan.length} >>`);
+  for (const x of plan) {
+    const jpg = new Uint8Array(await (await new Promise((r) => x.pg.canvas.toBlob(r, "image/jpeg", 0.9))).arrayBuffer());
+    obj(x.page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(PW)} ${f(PH)}] /Resources << /XObject << /Im0 ${x.img} 0 R >> >> /Contents ${x.content} 0 R${x.links.length ? ` /Annots [${x.links.map((l) => l + " 0 R").join(" ")}]` : ""} >>`);
+    obj(x.img, [`<< /Type /XObject /Subtype /Image /Width ${x.pg.canvas.width} /Height ${x.pg.canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, "\nendstream"]);
+    const cs = `q ${f(PW)} 0 0 ${f(PH)} 0 0 cm /Im0 Do Q`;
+    obj(x.content, `<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+    x.pg.links.forEach((l, i) => obj(x.links[i], `<< /Type /Annot /Subtype /Link /Rect [${f(l.x * s)} ${f(PH - (l.y + l.h) * s)} ${f((l.x + l.w) * s)} ${f(PH - l.y * s)}] /Border [0 0 0] /A << /S /URI /URI ${pdfStr(l.url)} >> >>`));
+  }
+  const xref = len;
+  let t = `xref\n0 ${next}\n0000000000 65535 f \n`;
+  for (let i = 1; i < next; i++) t += String(offsets[i]).padStart(10, "0") + " 00000 n \n";
+  push(t + `trailer\n<< /Size ${next} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: "application/pdf" });
+}
+
+// Phone: the share sheet (WhatsApp, etc.). Computer: saved to Downloads.
+export async function sharePdf(blob, filename, text = "") {
+  const file = new File([blob], filename, { type: "application/pdf" });
+  if (isPhone() && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], text }); return "shared"; }
+    catch (e) { if (e && e.name === "AbortError") return "cancelled"; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  return "downloaded";
+}

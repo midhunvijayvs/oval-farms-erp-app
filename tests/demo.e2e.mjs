@@ -368,6 +368,21 @@ for (const vp of [{ width: 1280, height: 860 }, { width: 390, height: 844 }]) {
   await page.waitForSelector(".page-head h1");
   check((await view()).includes("Rose Cottage"), `${tag}: order now delivers to the customer's address`);
 
+  // Packed orders as a PDF for a delivery person
+  await page.evaluate(async (id) => {
+    const { store } = await import("./js/store.js");
+    store.put("orders", { id, status: "packed", note: "Ring the bell twice" });
+    const other = store.all("orders").find((o) => o.status === "confirmed" && o.id !== id);
+    if (other) store.put("orders", { id: other.id, status: "packed" });
+  }, ids.o);
+  await page.goto(BASE + "#/orders");
+  await page.waitForSelector("[data-packed-pdf]");
+  const [pdfDl] = await Promise.all([page.waitForEvent("download"), page.click("[data-packed-pdf]")]);
+  await pdfDl.saveAs(`${OUT}/packed-orders-${tag}.pdf`);
+  const pdfBytes = (await import("node:fs")).readFileSync(`${OUT}/packed-orders-${tag}.pdf`).toString("latin1");
+  check(pdfBytes.startsWith("%PDF-1.4") && pdfBytes.includes("/Subtype /Link") && pdfBytes.includes("tel:+919847099999") && /%%EOF\s*$/.test(pdfBytes) && /^packed-orders-.*\.pdf$/.test(pdfDl.suggestedFilename()),
+    `${tag}: Packed PDF downloads with tappable phone links (${pdfDl.suggestedFilename()})`);
+
   // Stock shows what's on order
   await page.goto(BASE + "#/stock");
   await page.waitForSelector("tr[data-id]");
